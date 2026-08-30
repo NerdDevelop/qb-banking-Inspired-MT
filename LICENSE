@@ -1,10 +1,27 @@
+qb-banking
 Copyright (c) 2026 Nerd Developer
 https://nerd-developer.com
 https://discord.gg/987WJwwGmV
 
-You may use, copy, and modify this resource on FiveM servers.
+This resource is built for the QBCore Framework.
 
-You must keep the original credits (Nerd Developer).
-You may not sell this resource as your own work without permission.
+QBCore Framework
+Copyright (C) 2021 Joshua Eger
+https://github.com/qbcore-framework/qb-core
 
-UI inspired by Mystery Town | MT.
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+You must keep the original credits:
+  - Nerd Developer (https://nerd-developer.com | discord.gg/987WJwwGmV)
+  - QBCore Framework (https://github.com/qbcore-framework/qb-core)

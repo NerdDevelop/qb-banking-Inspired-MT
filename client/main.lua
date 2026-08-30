@@ -1,3 +1,12 @@
+--[[
+    qb-banking
+    Author: Nerd Developer
+    https://nerd-developer.com | discord.gg/987WJwwGmV
+
+    Built for QBCore Framework
+    Copyright (C) QBCore Framework — https://github.com/qbcore-framework/qb-core
+]]
+
 local isOpen = false
 local currentSurface = nil
 local hidHudForAtm = false
@@ -6,9 +15,51 @@ local bankBlips = {}
 local qbZoneNames = {}
 local oxZoneIds = {}
 local targetSystem = nil
+local useMarkers = false
+local atmHashes = {}
+
+for i = 1, #(Config.ATM_Models or {}) do
+    atmHashes[i] = joaat(Config.ATM_Models[i])
+end
 
 local function resourceStarted(name)
     return GetResourceState(name) == 'started'
+end
+
+local function notify(description, ntype)
+    if lib and lib.notify then
+        lib.notify({
+            title = 'Bank',
+            description = description,
+            type = ntype or 'inform',
+        })
+        return
+    end
+    local mapped = ntype
+    if ntype == 'inform' then
+        mapped = 'primary'
+    end
+    TriggerEvent('QBCore:Notify', description, mapped or 'primary')
+end
+
+local function requestAnimDict(dict, timeoutMs)
+    if lib and lib.requestAnimDict then
+        lib.requestAnimDict(dict, timeoutMs)
+        return HasAnimDictLoaded(dict)
+    end
+    RequestAnimDict(dict)
+    local deadline = GetGameTimer() + (timeoutMs or 1500)
+    while not HasAnimDictLoaded(dict) and GetGameTimer() < deadline do
+        Wait(10)
+    end
+    return HasAnimDictLoaded(dict)
+end
+
+local function playerPed()
+    if cache and cache.ped then
+        return cache.ped
+    end
+    return PlayerPedId()
 end
 
 local function setInterfaceHudVisible(visible)
@@ -73,11 +124,7 @@ local function openBanking(surface)
 
     local bootstrap = lib.callback.await('qb-banking:server:getBootstrap', false)
     if not bootstrap then
-        lib.notify({
-            title = 'Bank',
-            description = 'Could not load your account. Try again.',
-            type = 'error',
-        })
+        notify('Could not load your account. Try again.', 'error')
         return
     end
 
@@ -104,22 +151,26 @@ local function playAtmAnim()
         return
     end
 
-    lib.requestAnimDict(anim.dict, 1500)
-    TaskPlayAnim(cache.ped, anim.dict, anim.name, 8.0, -8.0, -1, anim.flag or 49, 0, false, false, false)
+    local ped = playerPed()
+    if not requestAnimDict(anim.dict, 1500) then
+        return
+    end
+
+    TaskPlayAnim(ped, anim.dict, anim.name, 8.0, -8.0, -1, anim.flag or 49, 0, false, false, false)
 
     local duration = GetAnimDuration(anim.dict, anim.name)
     if duration and duration > 0 then
         Wait(math.floor(duration * 1000))
     end
 
-    ClearPedTasks(cache.ped)
+    ClearPedTasks(ped)
 end
 
 local function nuiReply(cb, value)
     cb(value == nil and { ok = true } or value)
 end
 
--- Don't yield inside NUI callbacks. lib.callback.await will kill the fetch.
+-- NUI callbacks cannot yield. Use async lib.callback, not await.
 local function nuiCallback(event, data, cb, fallback)
     lib.callback(event, false, function(result, extra)
         if result == nil then
@@ -225,7 +276,7 @@ RegisterNUICallback('banking:renameAccount', function(data, cb)
 end)
 
 RegisterNUICallback('banking:copyAccountNumber', function(data, cb)
-    if data and data.accountNumber then
+    if data and data.accountNumber and lib and lib.setClipboard then
         lib.setClipboard(data.accountNumber)
     end
     nuiReply(cb, true)
@@ -286,6 +337,17 @@ local function waitForTarget()
         Wait(200)
     end
     return resolveTarget()
+end
+
+local function markersEnabled(target)
+    local choice = Config.UseMarkers
+    if choice == true then
+        return true
+    end
+    if choice == false then
+        return false
+    end
+    return target == nil
 end
 
 local function clearBlips()
@@ -422,22 +484,101 @@ local function setupOxTarget()
     })
 end
 
+local function drawHelp(text)
+    BeginTextCommandDisplayHelp('STRING')
+    AddTextComponentSubstringPlayerName(text)
+    EndTextCommandDisplayHelp(0, false, false, -1)
+end
+
+local function nearbyBank()
+    local coords = GetEntityCoords(playerPed())
+    local locations = Config.BankLocations and Config.BankLocations.coords or {}
+    local closest, closestDist = nil, 15.0
+    for i = 1, #locations do
+        local dist = #(coords - locations[i])
+        if dist <= closestDist then
+            closest = locations[i]
+            closestDist = dist
+        end
+    end
+    return closest, closestDist
+end
+
+local function nearbyAtm()
+    local coords = GetEntityCoords(playerPed())
+    local maxDist = Config.ATMDistance or 2.5
+    for i = 1, #atmHashes do
+        local obj = GetClosestObjectOfType(coords.x, coords.y, coords.z, 15.0, atmHashes[i], false, false, false)
+        if obj and obj ~= 0 then
+            local objCoords = GetEntityCoords(obj)
+            local dist = #(coords - objCoords)
+            if dist <= 15.0 then
+                return objCoords, dist, dist <= maxDist
+            end
+        end
+    end
+    return nil, nil, false
+end
+
 CreateThread(function()
     pcall(setupBlips)
 
     local target = waitForTarget()
     targetSystem = target
+    useMarkers = markersEnabled(target)
+
     local ok, err = pcall(function()
         if target == 'ox_target' then
             setupOxTarget()
         elseif target == 'qb-target' then
             setupQbTarget()
-        else
-            print('[qb-banking] No target resource found (qb-target / ox_target). Banks still work via events.')
         end
     end)
     if not ok then
         print(('[qb-banking] target setup failed: %s'):format(err))
+        useMarkers = Config.UseMarkers ~= false
+    end
+
+    if not target and not useMarkers then
+        print('[qb-banking] No qb-target/ox_target and markers are disabled. Set Config.UseMarkers = true or start a target resource.')
+    elseif useMarkers and not target then
+        print('[qb-banking] No target resource found. Using marker + E to open banks/ATMs.')
+    end
+end)
+
+CreateThread(function()
+    local interactKey = Config.InteractKey or 38
+    while true do
+        if not useMarkers or isOpen then
+            Wait(500)
+        else
+            local bankCoords, bankDist = nearbyBank()
+            local atmCoords, atmDist, atmInRange = nearbyAtm()
+            local sleep = 500
+
+            if bankCoords and bankDist <= 15.0 then
+                sleep = 0
+                DrawMarker(2, bankCoords.x, bankCoords.y, bankCoords.z + 0.15, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.25, 0, 150, 0, 180, false, false, 2, true, nil, nil, false)
+                if bankDist <= (Config.BankDistance or 4.0) then
+                    drawHelp('Press ~INPUT_CONTEXT~ to access the bank')
+                    if IsControlJustReleased(0, interactKey) then
+                        openBanking('bank')
+                    end
+                end
+            elseif atmCoords then
+                sleep = 0
+                DrawMarker(2, atmCoords.x, atmCoords.y, atmCoords.z + 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.2, 0.2, 0.2, 0, 150, 0, 180, false, false, 2, true, nil, nil, false)
+                if atmInRange then
+                    drawHelp('Press ~INPUT_CONTEXT~ to access the ATM')
+                    if IsControlJustReleased(0, interactKey) then
+                        playAtmAnim()
+                        openBanking('atm')
+                    end
+                end
+            end
+
+            Wait(sleep)
+        end
     end
 end)
 
@@ -470,7 +611,7 @@ AddEventHandler('onResourceStop', function(resource)
     if resource ~= GetCurrentResourceName() then
         return
     end
-    -- Do not SendNUIMessage here. The NUI is already dying and that hangs restart.
+    -- Don't SendNUIMessage here; the NUI is already tearing down and that hangs restart.
     pcall(dropFocus)
     pcall(clearTargets)
     pcall(clearBlips)

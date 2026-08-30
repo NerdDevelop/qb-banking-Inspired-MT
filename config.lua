@@ -1,3 +1,12 @@
+--[[
+    qb-banking
+    Author: Nerd Developer
+    https://nerd-developer.com | discord.gg/987WJwwGmV
+
+    Built for QBCore Framework
+    Copyright (C) QBCore Framework — https://github.com/qbcore-framework/qb-core
+]]
+
 Config = {}
 
 -- Shown in the NUI header. Change this instead of editing HTML.
@@ -11,14 +20,22 @@ Config.Currency = {
     symbol = '$',
 }
 
--- Target: 'auto' uses qb-target if started, otherwise ox_target
+-- Target: 'auto' uses qb-target if started, otherwise ox_target.
+-- If neither is running, banks/ATMs fall back to a world marker + E.
 Config.Target = 'auto' -- 'auto' | 'qb-target' | 'ox_target'
+Config.UseMarkers = 'auto' -- 'auto' | true | false
+Config.InteractKey = 38 -- E / INPUT_CONTEXT
 
 Config.WeeklySummaryDays = 7
 Config.MaxSharedAccountsPerPlayer = 5
 Config.MaxAccountUsers = 8
 Config.MinTransferAmount = 1
 Config.MaxTransferAmount = 5000000
+
+-- Money actions must be used at a bank/ATM. Set false only for debugging.
+Config.RequireProximity = true
+Config.BankDistance = 4.0
+Config.ATMDistance = 2.5
 
 -- Copy job/shared balances from an older banking resource (qb-banking, qb-management, mt_banking).
 -- Never changes player cash or personal bank in qb-core.
@@ -130,4 +147,10 @@ Config.SocietyHolderNames = {
     judge = 'San Andreas Judiciary',
     lawyer = 'Public Defender',
     vibe = 'Vibe Media',
+    ballas = 'The Ballas',
+    families = 'The Families',
+    vagos = 'Los Santos Vagos',
+    lostmc = 'The Lost MC',
+    cartel = 'The Cartel',
+    triads = 'The Triads',
 }

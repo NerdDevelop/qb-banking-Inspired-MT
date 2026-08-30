@@ -1,9 +1,10 @@
 /*
-  qb-banking UI  —  Nerd Developer
-  https://nerd-developer.com  |  discord.gg/987WJwwGmV
+  qb-banking
+  Author: Nerd Developer
+  https://nerd-developer.com | discord.gg/987WJwwGmV
 
-  Edit this file. Colors / spacing live in index.css (search #ff2d55).
-  Layout classes (svelte-xxxxx) match the original Mystery Town banking look.
+  Built for QBCore Framework
+  https://github.com/qbcore-framework/qb-core
 */
 
 const RESOURCE = typeof GetParentResourceName === 'function'
@@ -1102,7 +1103,8 @@ async function handleAction(act) {
         state.busy = true;
         const res = await nui('banking:payAllBills', {});
         state.busy = false;
-        if (res) notify('success', 'All bills paid', '');
+        if (res && (res.success === true || res === true)) notify('success', 'All bills paid', '');
+        else notify('error', 'Payment failed', (res && res.message) || '');
         return refreshBoot();
     }
     if (act === 'clearHistory') {

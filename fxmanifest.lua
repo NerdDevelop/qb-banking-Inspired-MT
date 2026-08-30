@@ -1,3 +1,6 @@
+-- qb-banking | Author: Nerd Developer | nerd-developer.com | discord.gg/987WJwwGmV
+-- Built for QBCore Framework (https://github.com/qbcore-framework/qb-core)
+
 fx_version 'cerulean'
 game 'gta5'
 

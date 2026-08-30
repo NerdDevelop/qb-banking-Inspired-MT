@@ -6,15 +6,17 @@ Personal accounts, ATMs, online transfers, shared accounts, job/gang society mon
 
 Drop-in replacement for the default `qb-core` `qb-banking` resource. Keep the folder name `qb-banking` so paychecks, phones, and boss menus keep working.
 
-UI inspired by Mystery Town | MT.
-
 ## Credits
 
 **Nerd Developer**  
 Website: https://nerd-developer.com  
 Discord: https://discord.gg/987WJwwGmV
 
-Inspired by Mystery Town | MT.
+**QBCore Framework**  
+Copyright (C) Joshua Eger  
+https://github.com/qbcore-framework/qb-core
+
+This resource is licensed under GNU GPL v3, same as QBCore.
 
 ## Requirements
 
@@ -23,7 +25,7 @@ Inspired by Mystery Town | MT.
 | [qb-core](https://github.com/qbcore-framework/qb-core) | Yes |
 | [oxmysql](https://github.com/overextended/oxmysql) | Yes |
 | [ox_lib](https://github.com/overextended/ox_lib) | Yes |
-| [qb-target](https://github.com/qbcore-framework/qb-target) **or** [ox_target](https://github.com/overextended/ox_target) | One of them |
+| [qb-target](https://github.com/qbcore-framework/qb-target) **or** [ox_target](https://github.com/overextended/ox_target) | Optional (marker + E fallback) |
 
 Optional: police job metadata for fines (`PlayerData.metadata.policefines`). Society money uses `bossmenu_society` if that table exists, otherwise `qb_banking_society`.
 
@@ -62,6 +64,8 @@ Save Lua files and `fxmanifest.lua` as UTF-8 **without BOM**. A BOM will stop th
 | `Config.PoliceFines` | Pay qb-police fines into a society account |
 | `Config.SocietyAccounts` | Jobs/gangs that get a society account |
 | `Config.Target` | `auto`, `qb-target`, or `ox_target` |
+| `Config.UseMarkers` | `auto` = marker + E if no target resource |
+| `Config.RequireProximity` | Server-side bank/ATM distance check for money ops |
 | `Config.MinTransferAmount` / `MaxTransferAmount` | Limits |
 
 Add your extra jobs to `Config.SocietyAccounts`. If a job is not in that list, it will not show a society account.

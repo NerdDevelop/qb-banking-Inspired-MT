@@ -1,3 +1,12 @@
+--[[
+    qb-banking
+    Author: Nerd Developer
+    https://nerd-developer.com | discord.gg/987WJwwGmV
+
+    Built for QBCore Framework
+    Copyright (C) QBCore Framework — https://github.com/qbcore-framework/qb-core
+]]
+
 local QBCore = exports['qb-core']:GetCoreObject()
 
 local SocietyLookup = {}
@@ -6,7 +15,11 @@ for i = 1, #(Config.SocietyAccounts or {}) do
 end
 
 local function toInt(value)
-    return math.floor(tonumber(value) or 0)
+    local n = tonumber(value)
+    if not n or n ~= n or n == math.huge or n == -math.huge then
+        return 0
+    end
+    return math.floor(n)
 end
 
 local function toIncomeFlag(value)
@@ -17,24 +30,33 @@ local function toIncomeFlag(value)
 end
 
 local function clampDays(days, fallback, maxDays)
-    days = math.floor(tonumber(days) or fallback)
-    if days < 1 then
-        days = 1
-    elseif days > maxDays then
-        days = maxDays
+    local n = tonumber(days)
+    if not n or n ~= n or n == math.huge or n == -math.huge then
+        n = fallback
     end
-    return days
+    n = math.floor(n)
+    if n < 1 then
+        return 1
+    end
+    if n > maxDays then
+        return maxDays
+    end
+    return n
 end
 
 local function clampAmount(amount)
-    amount = toInt(amount)
-    if amount < (Config.MinTransferAmount or 1) then
+    local n = tonumber(amount)
+    if not n or n ~= n or n == math.huge or n == -math.huge then
         return nil
     end
-    if amount > (Config.MaxTransferAmount or 5000000) then
+    n = math.floor(n)
+    if n < (Config.MinTransferAmount or 1) then
         return nil
     end
-    return amount
+    if n > (Config.MaxTransferAmount or 5000000) then
+        return nil
+    end
+    return n
 end
 
 local function playerName(player)
@@ -58,6 +80,13 @@ local function decodeUsers(raw)
     return {}
 end
 
+local function memberIdentifier(entry)
+    if type(entry) == 'table' then
+        return entry.identifier
+    end
+    return entry
+end
+
 local function generateCardNumber()
     return ('%04d %04d %04d %04d'):format(
         math.random(0, 9999),
@@ -76,43 +105,95 @@ end
 
 --[[ Society ]]
 
+local function scalarQuery(sql, params)
+    local ok, result = pcall(function()
+        return MySQL.scalar.await(sql, params)
+    end)
+    if not ok then
+        return nil
+    end
+    return result
+end
+
+local function updateQuery(sql, params)
+    local ok, result = pcall(function()
+        return MySQL.update.await(sql, params)
+    end)
+    if not ok then
+        return 0
+    end
+    return toInt(result)
+end
+
 local function getSocietyBalance(job)
-    local money = MySQL.scalar.await('SELECT money FROM bossmenu_society WHERE job = ?', { job })
+    if not job or job == '' then
+        return 0
+    end
+
+    local money = scalarQuery('SELECT money FROM bossmenu_society WHERE job = ?', { job })
     if money ~= nil then
         return toInt(money)
     end
 
-    money = MySQL.scalar.await('SELECT money FROM qb_banking_society WHERE job = ?', { job })
+    money = scalarQuery('SELECT money FROM qb_banking_society WHERE job = ?', { job })
     if money ~= nil then
         return toInt(money)
     end
 
-    MySQL.insert.await('INSERT IGNORE INTO qb_banking_society (job, money) VALUES (?, 0)', { job })
+    pcall(function()
+        MySQL.insert.await('INSERT IGNORE INTO qb_banking_society (job, money) VALUES (?, 0)', { job })
+    end)
     return 0
 end
 
 local function setSocietyBalance(job, amount)
-    amount = toInt(amount)
-    local updated = MySQL.update.await('UPDATE bossmenu_society SET money = ? WHERE job = ?', { amount, job })
-    if updated and updated > 0 then
+    amount = math.max(0, toInt(amount))
+    if updateQuery('UPDATE bossmenu_society SET money = ? WHERE job = ?', { amount, job }) > 0 then
         return
     end
-    MySQL.update.await(
+    updateQuery(
         'INSERT INTO qb_banking_society (job, money) VALUES (?, ?) ON DUPLICATE KEY UPDATE money = VALUES(money)',
         { job, amount }
     )
 end
 
+local function creditSociety(job, amount)
+    amount = toInt(amount)
+    if not job or job == '' or amount <= 0 then
+        return false
+    end
+    if updateQuery('UPDATE bossmenu_society SET money = money + ? WHERE job = ?', { amount, job }) > 0 then
+        return true
+    end
+    return updateQuery(
+        'INSERT INTO qb_banking_society (job, money) VALUES (?, ?) ON DUPLICATE KEY UPDATE money = money + VALUES(money)',
+        { job, amount }
+    ) > 0
+end
+
+local function debitSociety(job, amount)
+    amount = toInt(amount)
+    if not job or job == '' or amount <= 0 then
+        return false
+    end
+    if updateQuery('UPDATE bossmenu_society SET money = money - ? WHERE job = ? AND money >= ?', { amount, job, amount }) > 0 then
+        return true
+    end
+    return updateQuery(
+        'UPDATE qb_banking_society SET money = money - ? WHERE job = ? AND money >= ?',
+        { amount, job, amount }
+    ) > 0
+end
+
 local function addSocietyMoney(job, amount)
     amount = toInt(amount)
     if not job or job == '' or amount == 0 then
-        return
+        return false
     end
-    local nextBalance = getSocietyBalance(job) + amount
-    if nextBalance < 0 then
-        nextBalance = 0
+    if amount > 0 then
+        return creditSociety(job, amount)
     end
-    setSocietyBalance(job, nextBalance)
+    return debitSociety(job, -amount)
 end
 
 local function canUseSociety(player, job)
@@ -148,6 +229,10 @@ local function getPlayerCash(player)
         return toInt(player.Functions.GetMoney('cash') or 0)
     end
 
+    if type(player.Functions.GetItemsByName) ~= 'function' then
+        return toInt(player.Functions.GetMoney('cash') or 0)
+    end
+
     local items = player.Functions.GetItemsByName(Config.CashItem.name) or {}
     local per = math.max(1, toInt(Config.CashItem.worthPerItem or 1))
     local total = 0
@@ -166,9 +251,12 @@ end
 
 local function notifyItemBox(src, itemName, action)
     local item = QBCore.Shared.Items[itemName]
-    if item then
-        TriggerClientEvent('inventory:client:ItemBox', src, item, action)
+    if not item then
+        return
     end
+    pcall(function()
+        TriggerClientEvent('inventory:client:ItemBox', src, item, action)
+    end)
 end
 
 local function removePlayerCash(player, amount, reason)
@@ -331,9 +419,10 @@ local function getHistoryRows(identifier, accountId, limit)
 end
 
 local function getSharedAccounts(citizenid)
+    local needle = tostring(citizenid or ''):gsub('[%\\%%_]', '')
     local rows = MySQL.query.await(
         'SELECT id, holder, card_number, balance, owner, users, frozen FROM qb_banking_accounts WHERE owner = ? OR users LIKE ?',
-        { citizenid, '%' .. citizenid .. '%' }
+        { citizenid, '%' .. needle .. '%' }
     ) or {}
 
     local accounts = {}
@@ -344,7 +433,8 @@ local function getSharedAccounts(citizenid)
         local isMember = isOwner
         if not isMember then
             for u = 1, #users do
-                if users[u].identifier == citizenid then
+                local entry = users[u]
+                if entry == citizenid or memberIdentifier(entry) == citizenid then
                     isMember = true
                     break
                 end
@@ -384,11 +474,25 @@ local function hasSharedAccess(row, citizenid)
     end
     local users = decodeUsers(row.users)
     for i = 1, #users do
-        if users[i].identifier == citizenid then
+        if memberIdentifier(users[i]) == citizenid then
             return true
         end
     end
     return false
+end
+
+local function canViewAccount(player, accountId)
+    if accountId == nil or accountId == '' then
+        return true
+    end
+    local citizenid = player.PlayerData.citizenid
+    if tostring(accountId) == tostring(citizenid) then
+        return true
+    end
+    if type(accountId) == 'string' and not tonumber(accountId) then
+        return canUseSociety(player, accountId)
+    end
+    return hasSharedAccess(getSharedAccount(accountId), citizenid)
 end
 
 local function buildAccounts(player)
@@ -413,7 +517,7 @@ local function buildAccounts(player)
     end
 
     local job = player.PlayerData.job and player.PlayerData.job.name
-    if job and SocietyLookup[job] then
+    if job and job ~= 'unemployed' and job ~= 'none' and SocietyLookup[job] then
         accounts[#accounts + 1] = {
             id = job,
             type = 'job',
@@ -424,6 +528,21 @@ local function buildAccounts(player)
             users = {},
             isFrozen = 0,
             isOwner = isSocietyOwner(player, job),
+        }
+    end
+
+    local gang = player.PlayerData.gang and player.PlayerData.gang.name
+    if gang and gang ~= 'none' and SocietyLookup[gang] and gang ~= job then
+        accounts[#accounts + 1] = {
+            id = gang,
+            type = 'job',
+            holder = (Config.SocietyHolderNames and Config.SocietyHolderNames[gang]) or gang,
+            cardNumber = nil,
+            balance = getSocietyBalance(gang),
+            owner = nil,
+            users = {},
+            isFrozen = 0,
+            isOwner = isSocietyOwner(player, gang),
         }
     end
 
@@ -571,11 +690,11 @@ local function importSocietyAmount(job, amount, sourceName)
         return false
     end
     local current = 0
-    local boss = MySQL.scalar.await('SELECT money FROM bossmenu_society WHERE job = ?', { job })
+    local boss = scalarQuery('SELECT money FROM bossmenu_society WHERE job = ?', { job })
     if boss ~= nil then
         current = toInt(boss)
     else
-        current = toInt(MySQL.scalar.await('SELECT money FROM qb_banking_society WHERE job = ?', { job }))
+        current = toInt(scalarQuery('SELECT money FROM qb_banking_society WHERE job = ?', { job }))
     end
     if current > 0 then
         return false
@@ -706,9 +825,88 @@ end)
 
 --[[ Callbacks ]]
 
+local busy = {}
+local atmHashes = {}
+for i = 1, #(Config.ATM_Models or {}) do
+    atmHashes[i] = joaat(Config.ATM_Models[i])
+end
+
 local function getPlayer(source)
     return QBCore.Functions.GetPlayer(source)
 end
+
+local function playerCoords(src)
+    local ped = GetPlayerPed(src)
+    if not ped or ped == 0 then
+        return nil
+    end
+    return GetEntityCoords(ped)
+end
+
+local function isNearBank(src)
+    local coords = playerCoords(src)
+    if not coords then
+        return false
+    end
+    local maxDist = Config.BankDistance or 4.0
+    local locations = Config.BankLocations and Config.BankLocations.coords or {}
+    for i = 1, #locations do
+        if #(coords - locations[i]) <= maxDist then
+            return true
+        end
+    end
+    return false
+end
+
+local function isNearATM(src)
+    local ped = GetPlayerPed(src)
+    if not ped or ped == 0 then
+        return false
+    end
+    local coords = GetEntityCoords(ped)
+    local maxDist = Config.ATMDistance or 2.5
+    for i = 1, #atmHashes do
+        local obj = GetClosestObjectOfType(coords.x, coords.y, coords.z, maxDist, atmHashes[i], false, false, false)
+        if obj and obj ~= 0 then
+            return true
+        end
+    end
+    return false
+end
+
+local function atBank(src)
+    return Config.RequireProximity == false or isNearBank(src)
+end
+
+local function atBankOrAtm(src)
+    return Config.RequireProximity == false or isNearBank(src) or isNearATM(src)
+end
+
+-- where: 'bank' | 'cashpoint' (bank or ATM)
+local function guarded(src, where, fn)
+    if busy[src] then
+        return false, 'Please wait'
+    end
+    if where == 'bank' and not atBank(src) then
+        return false, 'You need to be at a bank'
+    end
+    if where == 'cashpoint' and not atBankOrAtm(src) then
+        return false, 'You need to be at a bank or ATM'
+    end
+
+    busy[src] = true
+    local ok, a, b = pcall(fn)
+    busy[src] = nil
+    if not ok then
+        print(('[qb-banking] callback error: %s'):format(a))
+        return false, 'Request failed'
+    end
+    return a, b
+end
+
+AddEventHandler('playerDropped', function()
+    busy[source] = nil
+end)
 
 lib.callback.register('qb-banking:server:getBootstrap', function(source)
     local player = getPlayer(source)
@@ -729,6 +927,9 @@ lib.callback.register('qb-banking:server:getHistory', function(source, data)
         return {}
     end
     local accountId = type(data) == 'table' and data.accountId or nil
+    if not canViewAccount(player, accountId) then
+        return {}
+    end
     return mapTransactions(getHistoryRows(player.PlayerData.citizenid, accountId, 80))
 end)
 
@@ -743,6 +944,9 @@ lib.callback.register('qb-banking:server:getWeeklySummary', function(source, dat
         return { totalReceived = 0, totalUsed = 0 }
     end
     local accountId = type(data) == 'table' and data.accountId or nil
+    if not canViewAccount(player, accountId) then
+        return { totalReceived = 0, totalUsed = 0 }
+    end
     return weeklySummary(player.PlayerData.citizenid, accountId)
 end)
 
@@ -752,6 +956,9 @@ lib.callback.register('qb-banking:server:getStats', function(source, data)
         return { totalCount = 0, totalAmount = 0, transactionData = {} }
     end
     local accountId = type(data) == 'table' and data.accountId or nil
+    if not canViewAccount(player, accountId) then
+        return { totalCount = 0, totalAmount = 0, transactionData = {} }
+    end
     return buildStats(player.PlayerData.citizenid, accountId)
 end)
 
@@ -765,306 +972,373 @@ lib.callback.register('qb-banking:server:deleteHistory', function(source)
 end)
 
 lib.callback.register('qb-banking:server:payBill', function(source, billId)
-    local player = getPlayer(source)
-    billId = tonumber(billId)
-    if not player or not billId then
-        return false
-    end
-    if billId == policeFineId() then
-        return payPoliceFine(player, getPoliceFineAmount(player))
-    end
+    return guarded(source, 'bank', function()
+        local player = getPlayer(source)
+        billId = tonumber(billId)
+        if not player or not billId then
+            return false
+        end
+        if billId == policeFineId() then
+            return payPoliceFine(player, getPoliceFineAmount(player))
+        end
 
-    local bill = MySQL.single.await(
-        'SELECT * FROM qb_banking_bills WHERE id = ? AND identifier = ? AND is_paid = 0',
-        { billId, player.PlayerData.citizenid }
-    )
-    if not bill then
-        return false
-    end
+        local bill = MySQL.single.await(
+            'SELECT * FROM qb_banking_bills WHERE id = ? AND identifier = ? AND is_paid = 0',
+            { billId, player.PlayerData.citizenid }
+        )
+        if not bill then
+            return false
+        end
 
-    local amount = toInt(bill.amount)
-    if not player.Functions.RemoveMoney('bank', amount, 'banking-bill') then
-        return false
-    end
-    MySQL.update.await('UPDATE qb_banking_bills SET is_paid = 1 WHERE id = ?', { billId })
-    addTransaction(player.PlayerData.citizenid, player.PlayerData.citizenid, bill.description, bill.type or 'bill', amount, false)
-    return true
+        local amount = toInt(bill.amount)
+        if amount <= 0 then
+            return false
+        end
+        if not player.Functions.RemoveMoney('bank', amount, 'banking-bill') then
+            return false
+        end
+        local marked = updateQuery(
+            'UPDATE qb_banking_bills SET is_paid = 1 WHERE id = ? AND identifier = ? AND is_paid = 0',
+            { billId, player.PlayerData.citizenid }
+        )
+        if marked < 1 then
+            player.Functions.AddMoney('bank', amount, 'banking-bill-refund')
+            return false
+        end
+        addTransaction(player.PlayerData.citizenid, player.PlayerData.citizenid, bill.description, bill.type or 'bill', amount, false)
+        return true
+    end)
 end)
 
 lib.callback.register('qb-banking:server:payAllBills', function(source)
-    local player = getPlayer(source)
-    if not player then
-        return false
-    end
-
-    local bills = getBills(player)
-    local total = 0
-    local hasPoliceFine = false
-    for i = 1, #bills do
-        total = total + toInt(bills[i].amount)
-        if bills[i].id == policeFineId() then
-            hasPoliceFine = true
+    return guarded(source, 'bank', function()
+        local player = getPlayer(source)
+        if not player then
+            return false
         end
-    end
-    if total <= 0 then
+
+        local bills = getBills(player)
+        local total = 0
+        local hasPoliceFine = false
+        for i = 1, #bills do
+            local amount = toInt(bills[i].amount)
+            if amount > 0 then
+                total = total + amount
+            end
+            if bills[i].id == policeFineId() then
+                hasPoliceFine = true
+            end
+        end
+        if total <= 0 then
+            return true
+        end
+        if (player.Functions.GetMoney('bank') or 0) < total then
+            return false
+        end
+        if not player.Functions.RemoveMoney('bank', total, 'banking-bills') then
+            return false
+        end
+
+        if hasPoliceFine then
+            local policeAmount = getPoliceFineAmount(player)
+            if policeAmount > 0 then
+                addSocietyMoney(policeCfg().job or 'police', policeAmount)
+                clearPoliceFines(player)
+            end
+        end
+
+        MySQL.update.await('UPDATE qb_banking_bills SET is_paid = 1 WHERE identifier = ? AND is_paid = 0', { player.PlayerData.citizenid })
+        addTransaction(player.PlayerData.citizenid, player.PlayerData.citizenid, 'Paid all bills', 'bill', total, false)
         return true
-    end
-    if (player.Functions.GetMoney('bank') or 0) < total then
-        return false
-    end
-    if not player.Functions.RemoveMoney('bank', total, 'banking-bills') then
-        return false
-    end
-
-    if hasPoliceFine then
-        local policeAmount = getPoliceFineAmount(player)
-        if policeAmount > 0 then
-            addSocietyMoney(policeCfg().job or 'police', policeAmount)
-            clearPoliceFines(player)
-        end
-    end
-
-    MySQL.update.await('UPDATE qb_banking_bills SET is_paid = 1 WHERE identifier = ? AND is_paid = 0', { player.PlayerData.citizenid })
-    addTransaction(player.PlayerData.citizenid, player.PlayerData.citizenid, 'Paid all bills', 'bill', total, false)
-    return true
+    end)
 end)
 
 lib.callback.register('qb-banking:server:transferMoney', function(source, data)
-    local player = getPlayer(source)
-    if not player or type(data) ~= 'table' then
-        return false, 'Invalid request'
-    end
+    return guarded(source, 'bank', function()
+        local player = getPlayer(source)
+        if not player or type(data) ~= 'table' then
+            return false, 'Invalid request'
+        end
 
-    local targetId = tonumber(data.id)
-    local amount = clampAmount(data.amount)
-    local comment = tostring(data.comment or ''):sub(1, 64)
-    if not targetId or not amount then
-        return false, 'Invalid amount or player ID'
-    end
-    if targetId == source then
-        return false, 'You cannot transfer to yourself'
-    end
+        local targetId = tonumber(data.id)
+        local amount = clampAmount(data.amount)
+        local comment = tostring(data.comment or ''):sub(1, 64)
+        if not targetId or not amount then
+            return false, 'Invalid amount or player ID'
+        end
+        if targetId == source then
+            return false, 'You cannot transfer to yourself'
+        end
 
-    local target = QBCore.Functions.GetPlayer(targetId)
-    if not target then
-        return false, 'Player is not online'
-    end
-    if not player.Functions.RemoveMoney('bank', amount, 'banking-transfer') then
-        return false, 'Insufficient bank balance'
-    end
+        local target = QBCore.Functions.GetPlayer(targetId)
+        if not target then
+            return false, 'Player is not online'
+        end
+        if not player.Functions.RemoveMoney('bank', amount, 'banking-transfer') then
+            return false, 'Insufficient bank balance'
+        end
 
-    target.Functions.AddMoney('bank', amount, 'banking-transfer')
-    local desc = comment ~= '' and comment or ('Transfer to ' .. playerName(target))
-    addTransaction(player.PlayerData.citizenid, player.PlayerData.citizenid, desc, 'transfer', amount, false)
-    addTransaction(target.PlayerData.citizenid, target.PlayerData.citizenid, 'Transfer from ' .. playerName(player), 'transfer', amount, true)
-    return true, 'Sent ' .. (Config.Currency.symbol or '$') .. amount
+        target.Functions.AddMoney('bank', amount, 'banking-transfer')
+        local desc = comment ~= '' and comment or ('Transfer to ' .. playerName(target))
+        addTransaction(player.PlayerData.citizenid, player.PlayerData.citizenid, desc, 'transfer', amount, false)
+        addTransaction(target.PlayerData.citizenid, target.PlayerData.citizenid, 'Transfer from ' .. playerName(player), 'transfer', amount, true)
+        return true, 'Sent ' .. (Config.Currency.symbol or '$') .. amount
+    end)
 end)
 
 lib.callback.register('qb-banking:server:createSharedAccount', function(source, data)
-    local player = getPlayer(source)
-    if not player or type(data) ~= 'table' then
-        return false, 'Invalid request'
-    end
+    return guarded(source, 'bank', function()
+        local player = getPlayer(source)
+        if not player or type(data) ~= 'table' then
+            return false, 'Invalid request'
+        end
 
-    local holder = tostring(data.holder or ''):gsub('^%s+', ''):gsub('%s+$', '')
-    if #holder < 2 then
-        return false, 'Use at least 2 characters'
-    end
+        local holder = tostring(data.holder or ''):gsub('^%s+', ''):gsub('%s+$', '')
+        if #holder < 2 then
+            return false, 'Use at least 2 characters'
+        end
 
-    local owned = toInt(MySQL.scalar.await('SELECT COUNT(*) FROM qb_banking_accounts WHERE owner = ?', { player.PlayerData.citizenid }))
-    if owned >= (Config.MaxSharedAccountsPerPlayer or 5) then
-        return false, 'Account limit reached'
-    end
+        local owned = toInt(MySQL.scalar.await('SELECT COUNT(*) FROM qb_banking_accounts WHERE owner = ?', { player.PlayerData.citizenid }))
+        if owned >= (Config.MaxSharedAccountsPerPlayer or 5) then
+            return false, 'Account limit reached'
+        end
 
-    local deposit = math.max(0, toInt(data.initialDeposit))
-    if deposit > 0 then
-        if deposit > (Config.MaxTransferAmount or 5000000) then
+        local deposit = toInt(data.initialDeposit)
+        if deposit < 0 or (deposit > 0 and not clampAmount(deposit)) then
             return false, 'Invalid deposit'
         end
-        if not player.Functions.RemoveMoney('bank', deposit, 'banking-shared-open') then
-            return false, 'Insufficient bank balance'
+        if deposit > 0 then
+            if not player.Functions.RemoveMoney('bank', deposit, 'banking-shared-open') then
+                return false, 'Insufficient bank balance'
+            end
         end
-    end
 
-    local id = MySQL.insert.await(
-        'INSERT INTO qb_banking_accounts (holder, card_number, balance, owner, users, frozen) VALUES (?, ?, ?, ?, ?, 0)',
-        { holder:sub(1, 64), generateCardNumber(), deposit, player.PlayerData.citizenid, '[]' }
-    )
-    if deposit > 0 then
-        addTransaction(player.PlayerData.citizenid, id, 'Initial deposit', 'deposit', deposit, true)
-    end
-    return true, tostring(id)
+        local id = MySQL.insert.await(
+            'INSERT INTO qb_banking_accounts (holder, card_number, balance, owner, users, frozen) VALUES (?, ?, ?, ?, ?, 0)',
+            { holder:sub(1, 64), generateCardNumber(), deposit, player.PlayerData.citizenid, '[]' }
+        )
+        if not id then
+            if deposit > 0 then
+                player.Functions.AddMoney('bank', deposit, 'banking-shared-open-refund')
+            end
+            return false, 'Could not create account'
+        end
+        if deposit > 0 then
+            addTransaction(player.PlayerData.citizenid, id, 'Initial deposit', 'deposit', deposit, true)
+        end
+        return true, tostring(id)
+    end)
 end)
 
 lib.callback.register('qb-banking:server:deleteAccount', function(source, accountId)
-    local player = getPlayer(source)
-    local row = getSharedAccount(accountId)
-    if not player or not row or row.owner ~= player.PlayerData.citizenid then
-        return false
-    end
-    local balance = toInt(row.balance)
-    if balance > 0 then
-        player.Functions.AddMoney('bank', balance, 'banking-shared-close')
-    end
-    MySQL.update.await('DELETE FROM qb_banking_accounts WHERE id = ?', { row.id })
-    return true
+    return guarded(source, 'bank', function()
+        local player = getPlayer(source)
+        local row = getSharedAccount(accountId)
+        if not player or not row or row.owner ~= player.PlayerData.citizenid then
+            return false
+        end
+        local balance = toInt(row.balance)
+        local deleted = updateQuery(
+            'DELETE FROM qb_banking_accounts WHERE id = ? AND owner = ? AND balance = ?',
+            { row.id, player.PlayerData.citizenid, balance }
+        )
+        if deleted < 1 then
+            return false
+        end
+        if balance > 0 then
+            player.Functions.AddMoney('bank', balance, 'banking-shared-close')
+        end
+        return true
+    end)
 end)
 
 lib.callback.register('qb-banking:server:withdrawFromAccount', function(source, accountId, amount)
-    local player = getPlayer(source)
-    amount = clampAmount(amount)
-    if not player or not amount then
-        return false
-    end
+    return guarded(source, 'bank', function()
+        local player = getPlayer(source)
+        amount = clampAmount(amount)
+        if not player or not amount then
+            return false
+        end
 
-    local citizenid = player.PlayerData.citizenid
-    if type(accountId) == 'string' and not tonumber(accountId) then
-        if not canUseSociety(player, accountId) then
+        local citizenid = player.PlayerData.citizenid
+        if type(accountId) == 'string' and not tonumber(accountId) then
+            if not isSocietyOwner(player, accountId) then
+                return false
+            end
+            if not debitSociety(accountId, amount) then
+                return false
+            end
+            if not player.Functions.AddMoney('bank', amount, 'banking-society-withdraw') then
+                creditSociety(accountId, amount)
+                return false
+            end
+            addTransaction(citizenid, accountId, 'Society withdrawal', 'withdraw', amount, false)
+            return true
+        end
+
+        local row = getSharedAccount(accountId)
+        if not hasSharedAccess(row, citizenid) or toInt(row.frozen) == 1 then
             return false
         end
-        local balance = getSocietyBalance(accountId)
-        if balance < amount then
+        local moved = updateQuery(
+            'UPDATE qb_banking_accounts SET balance = balance - ? WHERE id = ? AND frozen = 0 AND balance >= ?',
+            { amount, row.id, amount }
+        )
+        if moved < 1 then
             return false
         end
-        setSocietyBalance(accountId, balance - amount)
-        player.Functions.AddMoney('bank', amount, 'banking-society-withdraw')
-        addTransaction(citizenid, accountId, 'Society withdrawal', 'withdraw', amount, false)
+        if not player.Functions.AddMoney('bank', amount, 'banking-shared-withdraw') then
+            MySQL.update.await('UPDATE qb_banking_accounts SET balance = balance + ? WHERE id = ?', { amount, row.id })
+            return false
+        end
+        addTransaction(citizenid, row.id, 'Account withdrawal', 'withdraw', amount, false)
         return true
-    end
-
-    local row = getSharedAccount(accountId)
-    if not hasSharedAccess(row, citizenid) or toInt(row.frozen) == 1 or toInt(row.balance) < amount then
-        return false
-    end
-    MySQL.update.await('UPDATE qb_banking_accounts SET balance = balance - ? WHERE id = ? AND balance >= ?', { amount, row.id, amount })
-    player.Functions.AddMoney('bank', amount, 'banking-shared-withdraw')
-    addTransaction(citizenid, row.id, 'Account withdrawal', 'withdraw', amount, false)
-    return true
+    end)
 end)
 
 lib.callback.register('qb-banking:server:depositToAccount', function(source, accountId, amount)
-    local player = getPlayer(source)
-    amount = clampAmount(amount)
-    if not player or not amount then
-        return false
-    end
+    return guarded(source, 'bank', function()
+        local player = getPlayer(source)
+        amount = clampAmount(amount)
+        if not player or not amount then
+            return false
+        end
 
-    local citizenid = player.PlayerData.citizenid
-    if not player.Functions.RemoveMoney('bank', amount, 'banking-account-deposit') then
-        return false
-    end
+        local citizenid = player.PlayerData.citizenid
+        if not player.Functions.RemoveMoney('bank', amount, 'banking-account-deposit') then
+            return false
+        end
 
-    if type(accountId) == 'string' and not tonumber(accountId) then
-        if not canUseSociety(player, accountId) then
+        if type(accountId) == 'string' and not tonumber(accountId) then
+            if not canUseSociety(player, accountId) then
+                player.Functions.AddMoney('bank', amount, 'banking-deposit-refund')
+                return false
+            end
+            if not creditSociety(accountId, amount) then
+                player.Functions.AddMoney('bank', amount, 'banking-deposit-refund')
+                return false
+            end
+            addTransaction(citizenid, accountId, 'Society deposit', 'deposit', amount, true)
+            return true
+        end
+
+        local row = getSharedAccount(accountId)
+        if not hasSharedAccess(row, citizenid) or toInt(row.frozen) == 1 then
             player.Functions.AddMoney('bank', amount, 'banking-deposit-refund')
             return false
         end
-        setSocietyBalance(accountId, getSocietyBalance(accountId) + amount)
-        addTransaction(citizenid, accountId, 'Society deposit', 'deposit', amount, true)
+        MySQL.update.await('UPDATE qb_banking_accounts SET balance = balance + ? WHERE id = ?', { amount, row.id })
+        addTransaction(citizenid, row.id, 'Account deposit', 'deposit', amount, true)
         return true
-    end
-
-    local row = getSharedAccount(accountId)
-    if not hasSharedAccess(row, citizenid) or toInt(row.frozen) == 1 then
-        player.Functions.AddMoney('bank', amount, 'banking-deposit-refund')
-        return false
-    end
-    MySQL.update.await('UPDATE qb_banking_accounts SET balance = balance + ? WHERE id = ?', { amount, row.id })
-    addTransaction(citizenid, row.id, 'Account deposit', 'deposit', amount, true)
-    return true
+    end)
 end)
 
 lib.callback.register('qb-banking:server:addUserToAccount', function(source, accountId, userId)
-    local player = getPlayer(source)
-    local row = getSharedAccount(accountId)
-    if not player or not row or row.owner ~= player.PlayerData.citizenid then
-        return { success = false, message = 'No permission' }
-    end
-
-    local target = QBCore.Functions.GetPlayer(tonumber(userId))
-    if not target then
-        return { success = false, message = 'Player is not online' }
-    end
-    if target.PlayerData.citizenid == row.owner then
-        return { success = false, message = 'Owner is already on the account' }
-    end
-
-    local users = decodeUsers(row.users)
-    if #users >= (Config.MaxAccountUsers or 8) then
-        return { success = false, message = 'User limit reached' }
-    end
-    for i = 1, #users do
-        if users[i].identifier == target.PlayerData.citizenid then
-            return { success = false, message = 'Already a member' }
+    return guarded(source, 'bank', function()
+        local player = getPlayer(source)
+        local row = getSharedAccount(accountId)
+        if not player or not row or row.owner ~= player.PlayerData.citizenid then
+            return { success = false, message = 'No permission' }
         end
-    end
 
-    users[#users + 1] = {
-        identifier = target.PlayerData.citizenid,
-        name = playerName(target),
-    }
-    MySQL.update.await('UPDATE qb_banking_accounts SET users = ? WHERE id = ?', { json.encode(users), row.id })
-    return { success = true, userName = playerName(target) }
+        local target = QBCore.Functions.GetPlayer(tonumber(userId))
+        if not target then
+            return { success = false, message = 'Player is not online' }
+        end
+        if target.PlayerData.citizenid == row.owner then
+            return { success = false, message = 'Owner is already on the account' }
+        end
+
+        local users = decodeUsers(row.users)
+        if #users >= (Config.MaxAccountUsers or 8) then
+            return { success = false, message = 'User limit reached' }
+        end
+        for i = 1, #users do
+            if memberIdentifier(users[i]) == target.PlayerData.citizenid then
+                return { success = false, message = 'Already a member' }
+            end
+        end
+
+        users[#users + 1] = {
+            identifier = target.PlayerData.citizenid,
+            name = playerName(target),
+        }
+        MySQL.update.await('UPDATE qb_banking_accounts SET users = ? WHERE id = ?', { json.encode(users), row.id })
+        return { success = true, userName = playerName(target) }
+    end)
 end)
 
 lib.callback.register('qb-banking:server:removeUserFromAccount', function(source, accountId, identifier)
-    local player = getPlayer(source)
-    local row = getSharedAccount(accountId)
-    if not player or not row or row.owner ~= player.PlayerData.citizenid then
-        return false
-    end
-
-    local users = decodeUsers(row.users)
-    local nextUsers = {}
-    for i = 1, #users do
-        if users[i].identifier ~= identifier then
-            nextUsers[#nextUsers + 1] = users[i]
+    return guarded(source, 'bank', function()
+        local player = getPlayer(source)
+        local row = getSharedAccount(accountId)
+        if not player or not row or row.owner ~= player.PlayerData.citizenid then
+            return false
         end
-    end
-    MySQL.update.await('UPDATE qb_banking_accounts SET users = ? WHERE id = ?', { json.encode(nextUsers), row.id })
-    return true
+
+        identifier = tostring(identifier or '')
+        if identifier == '' then
+            return false
+        end
+
+        local users = decodeUsers(row.users)
+        local nextUsers = {}
+        for i = 1, #users do
+            if memberIdentifier(users[i]) ~= identifier then
+                nextUsers[#nextUsers + 1] = users[i]
+            end
+        end
+        MySQL.update.await('UPDATE qb_banking_accounts SET users = ? WHERE id = ?', { json.encode(nextUsers), row.id })
+        return true
+    end)
 end)
 
 lib.callback.register('qb-banking:server:renameAccount', function(source, accountId, newName)
-    local player = getPlayer(source)
-    local row = getSharedAccount(accountId)
-    newName = tostring(newName or ''):gsub('^%s+', ''):gsub('%s+$', '')
-    if not player or not row or row.owner ~= player.PlayerData.citizenid or #newName < 2 then
-        return false
-    end
-    MySQL.update.await('UPDATE qb_banking_accounts SET holder = ? WHERE id = ?', { newName:sub(1, 64), row.id })
-    return true
+    return guarded(source, 'bank', function()
+        local player = getPlayer(source)
+        local row = getSharedAccount(accountId)
+        newName = tostring(newName or ''):gsub('^%s+', ''):gsub('%s+$', '')
+        if not player or not row or row.owner ~= player.PlayerData.citizenid or #newName < 2 then
+            return false
+        end
+        MySQL.update.await('UPDATE qb_banking_accounts SET holder = ? WHERE id = ?', { newName:sub(1, 64), row.id })
+        return true
+    end)
 end)
 
 lib.callback.register('qb-banking:server:ATMwithdraw', function(source, amount)
-    local player = getPlayer(source)
-    amount = clampAmount(amount)
-    if not player or not amount then
-        return false
-    end
-    if not player.Functions.RemoveMoney('bank', amount, 'atm-withdraw') then
-        return false
-    end
-    if not addPlayerCash(player, amount, 'atm-withdraw') then
-        player.Functions.AddMoney('bank', amount, 'atm-withdraw-refund')
-        return false
-    end
-    addTransaction(player.PlayerData.citizenid, player.PlayerData.citizenid, 'ATM withdrawal', 'atm', amount, false)
-    return true
+    return guarded(source, 'cashpoint', function()
+        local player = getPlayer(source)
+        amount = clampAmount(amount)
+        if not player or not amount then
+            return false
+        end
+        if not player.Functions.RemoveMoney('bank', amount, 'atm-withdraw') then
+            return false
+        end
+        if not addPlayerCash(player, amount, 'atm-withdraw') then
+            player.Functions.AddMoney('bank', amount, 'atm-withdraw-refund')
+            return false
+        end
+        addTransaction(player.PlayerData.citizenid, player.PlayerData.citizenid, 'ATM withdrawal', 'atm', amount, false)
+        return true
+    end)
 end)
 
 lib.callback.register('qb-banking:server:ATMdeposit', function(source, amount)
-    local player = getPlayer(source)
-    amount = clampAmount(amount)
-    if not player or not amount then
-        return false
-    end
-    if not removePlayerCash(player, amount, 'atm-deposit') then
-        return false
-    end
-    player.Functions.AddMoney('bank', amount, 'atm-deposit')
-    addTransaction(player.PlayerData.citizenid, player.PlayerData.citizenid, 'ATM deposit', 'atm', amount, true)
-    return true
+    return guarded(source, 'cashpoint', function()
+        local player = getPlayer(source)
+        amount = clampAmount(amount)
+        if not player or not amount then
+            return false
+        end
+        if not removePlayerCash(player, amount, 'atm-deposit') then
+            return false
+        end
+        player.Functions.AddMoney('bank', amount, 'atm-deposit')
+        addTransaction(player.PlayerData.citizenid, player.PlayerData.citizenid, 'ATM deposit', 'atm', amount, true)
+        return true
+    end)
 end)
 
 --[[ Exports ]]
@@ -1084,7 +1358,7 @@ end)
 exports('AddSocietyMoney', addSocietyMoney)
 exports('GetSocietyBalance', getSocietyBalance)
 
--- Stock qb-core / qb-management / lb-phone compatibility
+-- qb-management / qb-core paycheck / lb-phone
 exports('GetAccountBalance', getSocietyBalance)
 exports('GetAccount', getSocietyBalance)
 
@@ -1093,8 +1367,7 @@ exports('AddMoney', function(account, amount)
     if amount <= 0 then
         return false
     end
-    addSocietyMoney(account, amount)
-    return true
+    return creditSociety(account, amount)
 end)
 
 exports('RemoveMoney', function(account, amount)
@@ -1102,11 +1375,7 @@ exports('RemoveMoney', function(account, amount)
     if amount <= 0 then
         return false
     end
-    if getSocietyBalance(account) < amount then
-        return false
-    end
-    addSocietyMoney(account, -amount)
-    return true
+    return debitSociety(account, amount)
 end)
 
 AddEventHandler('onResourceStart', function(resource)
@@ -1116,14 +1385,27 @@ AddEventHandler('onResourceStart', function(resource)
     print('^2[qb-banking]^7 started')
 end)
 
+local function societyEventFromResource()
+    return GetInvokingResource() ~= nil
+end
+
 AddEventHandler('qb-bossmenu:server:addAccountMoney', function(job, amount)
+    if not societyEventFromResource() then
+        return
+    end
     addSocietyMoney(job, amount)
 end)
 
 AddEventHandler('qb-bossmenu:server:removeAccountMoney', function(job, amount)
+    if not societyEventFromResource() then
+        return
+    end
     addSocietyMoney(job, -toInt(amount))
 end)
 
 AddEventHandler('qb-bossmenu:server:societyMoney', function(job, amount)
+    if not societyEventFromResource() then
+        return
+    end
     addSocietyMoney(job, amount)
 end)
